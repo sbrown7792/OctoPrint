@@ -1,11 +1,11 @@
 {
-  "upstream_dev_sha": "b94300dbf94dc7efb0c39cda6910ef6f1559f097",
+  "upstream_dev_sha": "07a2e778474318935c862d886b72c89bf77fcc99",
   "upstream_bugfix_sha": "cbd6df34afc7914bdcdc6e595889333a0fdde6fd",
   "last_upstream_release": "2.0.3",
   "fork_release": "2.0.3.post1",
   "fix_branch": "fix/metadata-lost-updates",
   "tracking_issue": 1,
   "bug_status": "not fixed upstream: on dev b94300dbf repro_writers lost keys 3/3 (analysis 2/3); lock helpers still yield without acquiring. repro_race and repro_metadata_entry pass on dev (fixed by eab3383b3 + 4e7c55d5d, unreleased).",
-  "last_run": "2026-12-14 (weekly run: nothing new; upstream dev b94300dbf, bugfix cbd6df34a, latest stable 2.0.3)",
+  "last_run": "2026-12-14 14:07 UTC (weekly run: nothing new; upstream dev 07a2e7784 (2 CI-only commits, no filemanager changes), bugfix cbd6df34a unchanged, latest stable 2.0.3)",
   "notes": "2.0.3.post1 = upstream 2.0.3 + Part 1 + Part 2 + compact JSON; same code as running on the Pi since 2026-12-13."
 }
