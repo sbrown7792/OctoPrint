@@ -1870,9 +1870,7 @@ class LocalFileStorage(StorageInterface):
                 f"Invalid data detected in metadata for {path} and keys {missing_keys!r}, refusing to save"
             )
 
-        serialized = json.dumps(
-            metadata, indent=2, separators=(",", ": "), allow_nan=False
-        )
+        serialized = json.dumps(metadata, separators=(",", ":"), allow_nan=False)
 
         with self._get_metadata_lock(path):
             self._metadata_cache[path] = metadata
