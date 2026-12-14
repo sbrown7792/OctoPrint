@@ -636,8 +636,10 @@ class LocalFileStorage(StorageInterface):
         file_obj.save(file_path)
 
         # populate metadata
-        metadata = self._get_metadata_entry(path, name, default={})
-        metadata_dirty = False
+        metadata = self._get_metadata_entry(path, name, default=None)
+        metadata_dirty = metadata is None  # make sure every new file gets an entry
+        if metadata is None:
+            metadata = {"notes": []}
 
         if display_name != name and "display" not in metadata:
             # display name is not the same as file name -> store in metadata
@@ -1311,6 +1313,7 @@ class LocalFileStorage(StorageInterface):
                             save=False,
                             metadata=metadata,
                         )
+                        metadata[name] = entry_metadata
                         metadata_dirty = True
 
                     else:
@@ -1353,6 +1356,7 @@ class LocalFileStorage(StorageInterface):
                             save=False,
                             metadata=metadata,
                         )
+                        metadata[name] = entry_metadata
                         metadata_dirty = True
 
                     storage_entry = StorageFile(
