@@ -305,14 +305,15 @@ class LocalFileStorage(StorageInterface):
             return None
 
         parent_on_disk = os.path.dirname(path_on_disk)
-        metadata = self._get_metadata(parent_on_disk)
-        if not metadata:
-            metadata = {}
+        with self._get_metadata_lock(parent_on_disk):
+            metadata = self._get_metadata(parent_on_disk)
+            if not metadata:
+                metadata = {}
 
-        entry, dirty = self._prep_storage_entry(path, metadata)
-        if dirty:
-            self._save_metadata(parent_on_disk, metadata)
-        return entry
+            entry, dirty = self._prep_storage_entry(path, metadata)
+            if dirty:
+                self._save_metadata(parent_on_disk, metadata)
+            return entry
 
     def list_storage_entries(
         self,
@@ -636,22 +637,23 @@ class LocalFileStorage(StorageInterface):
         file_obj.save(file_path)
 
         # populate metadata
-        metadata = self._get_metadata_entry(path, name, default=None)
-        metadata_dirty = metadata is None  # make sure every new file gets an entry
-        if metadata is None:
-            metadata = {"notes": []}
+        with self._get_metadata_lock(path):
+            metadata = self._get_metadata_entry(path, name, default=None)
+            metadata_dirty = metadata is None  # make sure every new file gets an entry
+            if metadata is None:
+                metadata = {"notes": []}
 
-        if display_name != name and "display" not in metadata:
-            # display name is not the same as file name -> store in metadata
-            metadata["display"] = display_name
-            metadata_dirty = True
+            if display_name != name and "display" not in metadata:
+                # display name is not the same as file name -> store in metadata
+                metadata["display"] = display_name
+                metadata_dirty = True
 
-        if user and "user" not in metadata:
-            metadata["user"] = user
-            metadata_dirty = True
+            if user and "user" not in metadata:
+                metadata["user"] = user
+                metadata_dirty = True
 
-        if metadata_dirty:
-            self._update_metadata_entry(path, name, metadata)
+            if metadata_dirty:
+                self._update_metadata_entry(path, name, metadata)
 
         self._extract_thumbnails(file_path)
 
@@ -919,52 +921,54 @@ class LocalFileStorage(StorageInterface):
             )
 
         path, name = self.sanitize(path)
-        metadata = self._get_metadata(path)
-        metadata_dirty = False
+        with self._get_metadata_lock(path):
+            metadata = self._get_metadata(path)
+            metadata_dirty = False
 
-        if name not in metadata:
-            return
+            if name not in metadata:
+                return
 
-        metadata = self._copied_metadata(metadata, name)
+            metadata = self._copied_metadata(metadata, name)
 
-        if key not in metadata[name] or overwrite:
-            metadata[name][key] = data
-            metadata_dirty = True
-        elif (
-            key in metadata[name]
-            and isinstance(metadata[name][key], dict)
-            and isinstance(data, dict)
-            and merge
-        ):
-            import octoprint.util
+            if key not in metadata[name] or overwrite:
+                metadata[name][key] = data
+                metadata_dirty = True
+            elif (
+                key in metadata[name]
+                and isinstance(metadata[name][key], dict)
+                and isinstance(data, dict)
+                and merge
+            ):
+                import octoprint.util
 
-            metadata[name][key] = octoprint.util.dict_merge(
-                metadata[name][key], data, in_place=True
-            )
-            metadata_dirty = True
+                metadata[name][key] = octoprint.util.dict_merge(
+                    metadata[name][key], data, in_place=True
+                )
+                metadata_dirty = True
 
-        if key == "analysis":
-            metadata_dirty = _sanitize_analysis(metadata[name][key]) or metadata_dirty
+            if key == "analysis":
+                metadata_dirty = _sanitize_analysis(metadata[name][key]) or metadata_dirty
 
-        if metadata_dirty:
-            self._save_metadata(path, metadata)
+            if metadata_dirty:
+                self._save_metadata(path, metadata)
 
     def validate_additional_metadata(self, data):
         return self._valid_json(data)
 
     def remove_additional_metadata(self, path, key):
         path, name = self.sanitize(path)
-        metadata = self._get_metadata(path)
+        with self._get_metadata_lock(path):
+            metadata = self._get_metadata(path)
 
-        if name not in metadata:
-            return
+            if name not in metadata:
+                return
 
-        if key not in metadata[name]:
-            return
+            if key not in metadata[name]:
+                return
 
-        metadata = self._copied_metadata(metadata, name)
-        del metadata[name][key]
-        self._save_metadata(path, metadata)
+            metadata = self._copied_metadata(metadata, name)
+            del metadata[name][key]
+            self._save_metadata(path, metadata)
 
     def split_path(self, path):
         path = to_unicode(path)
@@ -1108,116 +1112,124 @@ class LocalFileStorage(StorageInterface):
     ##~~ internals
 
     def _add_history(self, name, path, data):
-        metadata = self._copied_metadata(self._get_metadata(path), name)
-
-        if "history" not in metadata[name]:
-            metadata[name]["history"] = []
-
-        metadata[name]["history"].append(data)
-        self._calculate_stats_from_history(name, path, metadata=metadata, save=False)
-        self._save_metadata(path, metadata)
-
-    def _update_history(self, name, path, index, data):
-        metadata = self._get_metadata(path)
-
-        if name not in metadata or "history" not in metadata[name]:
-            return
-
-        metadata = self._copied_metadata(metadata, name)
-
-        try:
-            metadata[name]["history"][index].update(data)
-            self._calculate_stats_from_history(name, path, metadata=metadata, save=False)
-            self._save_metadata(path, metadata)
-        except IndexError:
-            pass
-
-    def _delete_history(self, name, path, index):
-        metadata = self._get_metadata(path)
-
-        if name not in metadata or "history" not in metadata[name]:
-            return
-
-        metadata = self._copied_metadata(metadata, name)
-
-        try:
-            del metadata[name]["history"][index]
-            self._calculate_stats_from_history(name, path, metadata=metadata, save=False)
-            self._save_metadata(path, metadata)
-        except IndexError:
-            pass
-
-    def _calculate_stats_from_history(self, name, path, metadata=None, save=True):
-        if metadata is None:
+        with self._get_metadata_lock(path):
             metadata = self._copied_metadata(self._get_metadata(path), name)
 
-        if "history" not in metadata[name]:
-            return
+            if "history" not in metadata[name]:
+                metadata[name]["history"] = []
 
-        # collect data from history
-        former_print_times = {}
-        last_print = {}
-
-        for history_entry in metadata[name]["history"]:
-            if (
-                "printTime" not in history_entry
-                or "success" not in history_entry
-                or not history_entry["success"]
-                or "printerProfile" not in history_entry
-            ):
-                continue
-
-            printer_profile = history_entry["printerProfile"]
-            if not printer_profile:
-                continue
-
-            print_time = history_entry["printTime"]
-            try:
-                print_time = float(print_time)
-            except Exception:
-                self._logger.warning(
-                    "Invalid print time value found in print history for {} in {}/.metadata.json: {!r}".format(
-                        name, path, print_time
-                    )
-                )
-                continue
-
-            if printer_profile not in former_print_times:
-                former_print_times[printer_profile] = []
-            former_print_times[printer_profile].append(print_time)
-
-            if (
-                printer_profile not in last_print
-                or last_print[printer_profile] is None
-                or (
-                    "timestamp" in history_entry
-                    and history_entry["timestamp"]
-                    > last_print[printer_profile]["timestamp"]
-                )
-            ):
-                last_print[printer_profile] = history_entry
-
-        # calculate stats
-        statistics = {"averagePrintTime": {}, "lastPrintTime": {}}
-
-        for printer_profile in former_print_times:
-            if not former_print_times[printer_profile]:
-                continue
-            statistics["averagePrintTime"][printer_profile] = sum(
-                former_print_times[printer_profile]
-            ) / len(former_print_times[printer_profile])
-
-        for printer_profile in last_print:
-            if not last_print[printer_profile]:
-                continue
-            statistics["lastPrintTime"][printer_profile] = last_print[printer_profile][
-                "printTime"
-            ]
-
-        metadata[name]["statistics"] = statistics
-
-        if save:
+            metadata[name]["history"].append(data)
+            self._calculate_stats_from_history(name, path, metadata=metadata, save=False)
             self._save_metadata(path, metadata)
+
+    def _update_history(self, name, path, index, data):
+        with self._get_metadata_lock(path):
+            metadata = self._get_metadata(path)
+
+            if name not in metadata or "history" not in metadata[name]:
+                return
+
+            metadata = self._copied_metadata(metadata, name)
+
+            try:
+                metadata[name]["history"][index].update(data)
+                self._calculate_stats_from_history(
+                    name, path, metadata=metadata, save=False
+                )
+                self._save_metadata(path, metadata)
+            except IndexError:
+                pass
+
+    def _delete_history(self, name, path, index):
+        with self._get_metadata_lock(path):
+            metadata = self._get_metadata(path)
+
+            if name not in metadata or "history" not in metadata[name]:
+                return
+
+            metadata = self._copied_metadata(metadata, name)
+
+            try:
+                del metadata[name]["history"][index]
+                self._calculate_stats_from_history(
+                    name, path, metadata=metadata, save=False
+                )
+                self._save_metadata(path, metadata)
+            except IndexError:
+                pass
+
+    def _calculate_stats_from_history(self, name, path, metadata=None, save=True):
+        with self._get_metadata_lock(path):
+            if metadata is None:
+                metadata = self._copied_metadata(self._get_metadata(path), name)
+
+            if "history" not in metadata[name]:
+                return
+
+            # collect data from history
+            former_print_times = {}
+            last_print = {}
+
+            for history_entry in metadata[name]["history"]:
+                if (
+                    "printTime" not in history_entry
+                    or "success" not in history_entry
+                    or not history_entry["success"]
+                    or "printerProfile" not in history_entry
+                ):
+                    continue
+
+                printer_profile = history_entry["printerProfile"]
+                if not printer_profile:
+                    continue
+
+                print_time = history_entry["printTime"]
+                try:
+                    print_time = float(print_time)
+                except Exception:
+                    self._logger.warning(
+                        "Invalid print time value found in print history for {} in {}/.metadata.json: {!r}".format(
+                            name, path, print_time
+                        )
+                    )
+                    continue
+
+                if printer_profile not in former_print_times:
+                    former_print_times[printer_profile] = []
+                former_print_times[printer_profile].append(print_time)
+
+                if (
+                    printer_profile not in last_print
+                    or last_print[printer_profile] is None
+                    or (
+                        "timestamp" in history_entry
+                        and history_entry["timestamp"]
+                        > last_print[printer_profile]["timestamp"]
+                    )
+                ):
+                    last_print[printer_profile] = history_entry
+
+            # calculate stats
+            statistics = {"averagePrintTime": {}, "lastPrintTime": {}}
+
+            for printer_profile in former_print_times:
+                if not former_print_times[printer_profile]:
+                    continue
+                statistics["averagePrintTime"][printer_profile] = sum(
+                    former_print_times[printer_profile]
+                ) / len(former_print_times[printer_profile])
+
+            for printer_profile in last_print:
+                if not last_print[printer_profile]:
+                    continue
+                statistics["lastPrintTime"][printer_profile] = last_print[
+                    printer_profile
+                ]["printTime"]
+
+            metadata[name]["statistics"] = statistics
+
+            if save:
+                self._save_metadata(path, metadata)
 
     @time_this(
         logtarget=__name__ + ".timings",
@@ -1629,42 +1641,43 @@ class LocalFileStorage(StorageInterface):
         if additional_metadata is None:
             additional_metadata = {}
 
-        if metadata is None:
-            metadata = self._get_metadata(path)
+        with self._get_metadata_lock(path):
+            if metadata is None:
+                metadata = self._get_metadata(path)
 
-        entry_path = os.path.join(path, entry)
+            entry_path = os.path.join(path, entry)
 
-        if os.path.isfile(entry_path):
-            entry_data = {
-                "notes": [],
-            }
-            if (
-                path == self.basefolder
-                and self._old_metadata is not None
-                and entry in self._old_metadata
-                and "gcodeAnalysis" in self._old_metadata[entry]
-            ):
-                # if there is still old metadata available and that contains an analysis for this file, use it!
-                entry_data["analysis"] = self._old_metadata[entry]["gcodeAnalysis"]
+            if os.path.isfile(entry_path):
+                entry_data = {
+                    "notes": [],
+                }
+                if (
+                    path == self.basefolder
+                    and self._old_metadata is not None
+                    and entry in self._old_metadata
+                    and "gcodeAnalysis" in self._old_metadata[entry]
+                ):
+                    # if there is still old metadata available and that contains an analysis for this file, use it!
+                    entry_data["analysis"] = self._old_metadata[entry]["gcodeAnalysis"]
 
-        elif os.path.isdir(entry_path):
-            entry_data = {}
+            elif os.path.isdir(entry_path):
+                entry_data = {}
 
-        else:
-            return
+            else:
+                return
 
-        if display_name is not None and not display_name == entry:
-            entry_data["display"] = display_name
+            if display_name is not None and not display_name == entry:
+                entry_data["display"] = display_name
 
-        entry_data.update(additional_metadata)
+            entry_data.update(additional_metadata)
 
-        metadata = copy.copy(metadata)
-        metadata[entry] = entry_data
+            metadata = copy.copy(metadata)
+            metadata[entry] = entry_data
 
-        if save:
-            self._save_metadata(path, metadata)
+            if save:
+                self._save_metadata(path, metadata)
 
-        return entry_data
+            return entry_data
 
     def _get_metadata_entry(self, path: str, name: str, default=None) -> dict:
         with self._get_metadata_lock(path):
@@ -1812,38 +1825,39 @@ class LocalFileStorage(StorageInterface):
             if metadata:
                 return metadata
 
-        self._migrate_metadata(path)
+        with self._get_metadata_lock(path):
+            self._migrate_metadata(path)
 
-        metadata_path = os.path.join(path, ".metadata.json")
+            metadata_path = os.path.join(path, ".metadata.json")
 
-        metadata = None
-        with self._get_persisted_metadata_lock(path):
-            if os.path.exists(metadata_path):
-                with open(metadata_path, encoding="utf-8") as f:
-                    try:
-                        metadata = json.load(f)
-                    except Exception:
-                        self._logger.exception(
-                            f"Error while reading .metadata.json from {path}"
+            metadata = None
+            with self._get_persisted_metadata_lock(path):
+                if os.path.exists(metadata_path):
+                    with open(metadata_path, encoding="utf-8") as f:
+                        try:
+                            metadata = json.load(f)
+                        except Exception:
+                            self._logger.exception(
+                                f"Error while reading .metadata.json from {path}"
+                            )
+
+            if isinstance(metadata, dict):
+                old_size = len(metadata)
+                metadata = self._sanitized_metadata(path, metadata)
+                new_size = len(metadata)
+                if new_size != old_size:
+                    self._logger.info(
+                        "Deleted {} stale or invalid entries from metadata for path {}".format(
+                            old_size - new_size, path
                         )
-
-        if isinstance(metadata, dict):
-            old_size = len(metadata)
-            metadata = self._sanitized_metadata(path, metadata)
-            new_size = len(metadata)
-            if new_size != old_size:
-                self._logger.info(
-                    "Deleted {} stale or invalid entries from metadata for path {}".format(
-                        old_size - new_size, path
                     )
-                )
-                self._save_metadata(path, metadata)
+                    self._save_metadata(path, metadata)
+                else:
+                    with self._get_metadata_lock(path):
+                        self._metadata_cache[path] = metadata
+                return metadata
             else:
-                with self._get_metadata_lock(path):
-                    self._metadata_cache[path] = metadata
-            return metadata
-        else:
-            return {}
+                return {}
 
     def _save_metadata(self, path, metadata):
         import json
@@ -1960,25 +1974,10 @@ class LocalFileStorage(StorageInterface):
 
     @contextmanager
     def _get_metadata_lock(self, path):
-        with self._metadata_lock_mutex:
-            if path not in self._metadata_locks:
-                import threading
-
-                self._metadata_locks[path] = (0, threading.RLock())
-
-            counter, lock = self._metadata_locks[path]
-            counter += 1
-            self._metadata_locks[path] = (counter, lock)
-
-        yield lock
-
-        with self._metadata_lock_mutex:
-            counter = self._metadata_locks[path][0]
-            counter -= 1
-            if counter <= 0:
-                del self._metadata_locks[path]
-            else:
-                self._metadata_locks[path] = (counter, lock)
+        # one storage-wide lock, shared with _list_folder(), so that every read-modify-write
+        # of a .metadata.json is atomic and lock order can't invert across folders
+        with self._filelist_cache_mutex:
+            yield self._filelist_cache_mutex
 
     @contextmanager
     def _get_persisted_metadata_lock(self, path):
@@ -1992,7 +1991,8 @@ class LocalFileStorage(StorageInterface):
             counter += 1
             self._persisted_metadata_locks[path] = (counter, lock)
 
-        yield lock
+        with lock:
+            yield lock
 
         with self._persisted_metadata_lock_mutex:
             counter = self._persisted_metadata_locks[path][0]
